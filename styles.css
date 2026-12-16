@@ -187,6 +187,22 @@ body {
   margin-left: 0.25rem;
 }
 
+.chapter-pill.error-pill {
+  border-color: #fca5a5;
+  color: var(--danger);
+}
+
+.chapter-pill.error-pill:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+}
+
+.chapter-pill.error-pill.active {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
+}
+
 .chapter-pill.review-pill {
   border-color: #eab308;
 }
@@ -199,8 +215,8 @@ body {
 /* Mode Tabs */
 .mode-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 0.5rem;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.45rem;
   background: #ece8dc;
   padding: 0.35rem;
   border-radius: 12px;
@@ -211,16 +227,32 @@ body {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  padding: 0.65rem 0.75rem;
+  padding: 0.65rem 0.6rem;
   border-radius: 9px;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 0.38rem;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .mode-tab:hover {
@@ -263,6 +295,12 @@ body {
   border: 1px solid transparent;
   transition: all 0.15s ease;
   font-family: inherit;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .btn-sm {
@@ -320,6 +358,18 @@ body {
   background: var(--warn);
   color: #fff;
   border-color: var(--warn);
+}
+
+.btn-danger-outline {
+  background: var(--surface);
+  color: var(--danger);
+  border-color: #fca5a5;
+}
+
+.btn-danger-outline:hover {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
 }
 
 .icon-btn {
@@ -955,6 +1005,85 @@ kbd {
   margin-bottom: 0.5rem;
 }
 
+/* Error Bank */
+.error-bank-empty {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+}
+
+.error-bank-empty h2 {
+  font-family: "Playfair Display", Georgia, serif;
+  color: var(--navy-900);
+  margin-bottom: 0.4rem;
+}
+
+.error-bank-empty p {
+  color: var(--text-muted);
+  max-width: 480px;
+  margin: 0 auto 1.25rem;
+}
+
+.error-bank-banner {
+  background: var(--surface);
+  border: 1px solid #fecaca;
+  border-left: 4px solid var(--danger);
+  border-radius: 12px;
+  padding: 1.1rem 1.25rem;
+  margin-bottom: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.error-bank-summary h2 {
+  font-family: "Playfair Display", Georgia, serif;
+  font-size: 1.25rem;
+  color: var(--navy-900);
+}
+
+.error-bank-summary p {
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  margin-top: 0.15rem;
+}
+
+.error-bank-actions {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.word-row.is-error {
+  border-left: 4px solid var(--danger);
+}
+
+.miss-badge {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--danger);
+  background: var(--danger-bg);
+  border: 1px solid #fca5a5;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+}
+
+.error-note {
+  font-size: 0.84rem;
+  color: var(--danger);
+  background: #fef2f2;
+  border-radius: 7px;
+  padding: 0.35rem 0.65rem;
+  display: inline-block;
+  width: fit-content;
+}
+
 /* Footer */
 .footer {
   text-align: center;
@@ -965,9 +1094,13 @@ kbd {
   background: var(--surface);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .mode-tabs {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .mode-tab:last-child {
+    grid-column: 1 / -1;
   }
 
   .flashcard {

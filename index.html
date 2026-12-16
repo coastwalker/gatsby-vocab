@@ -49,6 +49,10 @@
       <button class="mode-tab" role="tab" aria-selected="false" data-mode="match">
         <span class="tab-icon" aria-hidden="true">🧩</span> Match Game
       </button>
+      <button class="mode-tab" role="tab" aria-selected="false" data-mode="errors">
+        <span class="tab-icon" aria-hidden="true">⚠️</span> Error Bank
+        <span class="tab-badge hidden" id="error-bank-tab-badge">0</span>
+      </button>
       <button class="mode-tab" role="tab" aria-selected="false" data-mode="list">
         <span class="tab-icon" aria-hidden="true">📖</span> Word List
       </button>
@@ -177,6 +181,7 @@
         <div class="summary-actions">
           <button class="btn btn-primary" id="summary-retry-btn">Take Another Quiz</button>
           <button class="btn btn-outline hidden" id="summary-review-missed-btn">Quiz Missed Words Only</button>
+          <button class="btn btn-outline hidden" id="summary-open-errors-btn">View Error Bank</button>
         </div>
       </div>
     </section>
@@ -206,7 +211,41 @@
       </div>
     </section>
 
-    <!-- MODE 4: WORD LIST -->
+    <!-- MODE 4: ERROR BANK -->
+    <section class="mode-panel hidden" id="panel-errors">
+      <div class="error-bank-empty hidden" id="error-bank-empty">
+        <div class="empty-icon">🎉</div>
+        <h2>Your Error Bank is empty!</h2>
+        <p>Any word missed in a Quiz or Match Game is automatically logged here with miss counts so you can drill your weak spots.</p>
+        <button class="btn btn-primary" id="eb-start-quiz-btn">Start a Quiz</button>
+      </div>
+
+      <div id="error-bank-content">
+        <div class="error-bank-banner">
+          <div class="error-bank-summary">
+            <h2>Missed Words to Master</h2>
+            <p id="eb-stats-text">0 words &bull; 0 total misses</p>
+          </div>
+          <div class="error-bank-actions">
+            <button class="btn btn-primary btn-sm" id="eb-quiz-btn">Quiz Error Bank</button>
+            <button class="btn btn-outline btn-sm" id="eb-flashcards-btn">Flashcards</button>
+            <button class="btn btn-outline btn-sm" id="eb-match-btn">Match Game</button>
+            <button class="btn btn-danger-outline btn-sm" id="eb-clear-btn">Clear All</button>
+          </div>
+        </div>
+
+        <div class="panel-controls">
+          <label class="toggle-label">
+            <input type="checkbox" id="eb-auto-clear" checked />
+            <span>Auto-remove a word from Error Bank when answered correctly in Quiz</span>
+          </label>
+        </div>
+
+        <div class="word-list" id="error-bank-list"></div>
+      </div>
+    </section>
+
+    <!-- MODE 5: WORD LIST -->
     <section class="mode-panel hidden" id="panel-list">
       <div class="panel-controls list-controls">
         <input

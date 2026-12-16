@@ -3,10 +3,12 @@
 
   // State
   const state = {
-    mode: "flashcards", // flashcards | quiz | match | list
-    chapterFilter: "all", // "all" | "review" | 1..9
+    mode: "flashcards", // flashcards | quiz | match | errors | list
+    chapterFilter: "all", // "all" | "errors" | "review" | 1..9
     mastered: new Set(),
     starred: new Set(),
+    errorBank: {}, // { [id]: { misses: number, lastMissedAt: number, lastWrongAnswer: string } }
+    autoClearErrors: true,
     bestMatchTime: null,
 
     // Flashcard state
@@ -52,6 +54,12 @@
       if (Array.isArray(parsed.starred)) {
         state.starred = new Set(parsed.starred);
       }
+      if (parsed.errorBank && typeof parsed.errorBank === "object" && !Array.isArray(parsed.errorBank)) {
+        state.errorBank = parsed.errorBank;
+      }
+      if (typeof parsed.autoClearErrors === "boolean") {
+        state.autoClearErrors = parsed.autoClearErrors;
+      }
       if (typeof parsed.bestMatchTime === "number") {
         state.bestMatchTime = parsed.bestMatchTime;
       }
@@ -67,6 +75,8 @@
         JSON.stringify({
           mastered: Array.from(state.mastered),
           starred: Array.from(state.starred),
+          errorBank: state.errorBank,
+          autoClearErrors: state.autoClearErrors,
           bestMatchTime: state.bestMatchTime
         })
       );
@@ -119,8 +129,54 @@
     window.speechSynthesis.speak(utter);
   }
 
+  function getErrorBankEntries() {
+    const byId = new Map(VOCAB_DATA.map((w) => [String(w.id), w]));
+    return Object.entries(state.errorBank)
+      .filter(([id, entry]) => byId.has(id) && entry && entry.misses > 0)
+      .map(([id, entry]) => ({ wordObj: byId.get(id), entry }))
+      .sort((a, b) => {
+        if (b.entry.misses !== a.entry.misses) return b.entry.misses - a.entry.misses;
+        return (b.entry.lastMissedAt || 0) - (a.entry.lastMissedAt || 0);
+      });
+  }
+
+  function updateErrorBankBadge() {
+    const count = getErrorBankEntries().length;
+    const badge = document.getElementById("error-bank-tab-badge");
+    if (!badge) return;
+    badge.textContent = String(count);
+    badge.classList.toggle("hidden", count === 0);
+  }
+
+  function recordError(wordId, wrongAnswerNote = "") {
+    const key = String(wordId);
+    const prev = state.errorBank[key];
+    state.errorBank[key] = {
+      misses: (prev && prev.misses ? prev.misses : 0) + 1,
+      lastMissedAt: Date.now(),
+      lastWrongAnswer: wrongAnswerNote || (prev && prev.lastWrongAnswer) || ""
+    };
+    state.mastered.delete(wordId);
+    saveProgress();
+    renderProgress();
+    renderChapterPills();
+    updateErrorBankBadge();
+  }
+
+  function removeError(wordId) {
+    const key = String(wordId);
+    if (!state.errorBank[key]) return;
+    delete state.errorBank[key];
+    saveProgress();
+    renderChapterPills();
+    updateErrorBankBadge();
+  }
+
   function getFilteredWords() {
     if (state.chapterFilter === "all") return [...VOCAB_DATA];
+    if (state.chapterFilter === "errors") {
+      return getErrorBankEntries().map((item) => item.wordObj);
+    }
     if (state.chapterFilter === "review") {
       return VOCAB_DATA.filter((w) => state.starred.has(w.id));
     }
@@ -140,10 +196,12 @@
   function renderChapterPills() {
     const container = document.getElementById("chapter-pills");
     const chapters = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const errorCount = getErrorBankEntries().length;
     const reviewCount = state.starred.size;
 
     const pills = [
       { key: "all", label: "All Chapters", count: VOCAB_DATA.length, cls: "" },
+      { key: "errors", label: "⚠️ Error Bank", count: errorCount, cls: "error-pill" },
       { key: "review", label: "★ Needs Review", count: reviewCount, cls: "review-pill" },
       ...chapters.map((ch) => ({
         key: String(ch),
@@ -166,7 +224,8 @@
     container.querySelectorAll(".chapter-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         const key = btn.dataset.filter;
-        state.chapterFilter = key === "all" || key === "review" ? key : Number(key);
+        state.chapterFilter =
+          key === "all" || key === "errors" || key === "review" ? key : Number(key);
         renderChapterPills();
         refreshCurrentMode();
       });
@@ -209,14 +268,31 @@
 
   function refreshCurrentMode() {
     stopMatchTimer();
-    const words = getFilteredWords();
     const emptyState = document.getElementById("empty-state");
 
-    ["flashcards", "quiz", "match", "list"].forEach((m) => {
+    ["flashcards", "quiz", "match", "errors", "list"].forEach((m) => {
       document.getElementById(`panel-${m}`).classList.add("hidden");
     });
 
+    if (state.mode === "errors") {
+      emptyState.classList.add("hidden");
+      document.getElementById("panel-errors").classList.remove("hidden");
+      renderErrorBank();
+      return;
+    }
+
+    const words = getFilteredWords();
+
     if (words.length === 0) {
+      const titleEl = document.getElementById("empty-title");
+      const descEl = document.getElementById("empty-desc");
+      if (state.chapterFilter === "errors") {
+        titleEl.textContent = "Error Bank is empty!";
+        descEl.textContent = "No missed words right now. Take a Quiz or play Match Game and any missed words will show up here.";
+      } else {
+        titleEl.textContent = "No words in Needs Review";
+        descEl.textContent = "Click the ☆ star on any flashcard or word list item to save it to Needs Review.";
+      }
       emptyState.classList.remove("hidden");
       return;
     }
@@ -384,17 +460,21 @@
 
     const q = state.quizQuestions[state.quizIndex];
     const isCorrect = selectedId === q.id;
+    let clearedFromBank = false;
 
     if (isCorrect) {
       state.quizScore += 1;
       state.quizStreak += 1;
+      if (state.autoClearErrors && state.errorBank[String(q.id)]) {
+        removeError(q.id);
+        clearedFromBank = true;
+      }
     } else {
       state.quizStreak = 0;
       state.quizMissed.push(q);
-      // Auto-star missed words so they appear in Needs Review
-      state.starred.add(q.id);
-      saveProgress();
-      renderChapterPills();
+      const wrongObj = VOCAB_DATA.find((w) => w.id === selectedId);
+      const note = wrongObj ? `Confused with “${wrongObj.word}”` : "";
+      recordError(q.id, note);
     }
 
     document.getElementById("quiz-score").textContent = `✓ ${state.quizScore}`;
@@ -414,10 +494,12 @@
     const fbQuote = document.getElementById("quiz-feedback-quote");
 
     if (isCorrect) {
-      fbText.textContent = `Correct! “${q.word}” — ${q.definition}`;
+      fbText.textContent = clearedFromBank
+        ? `Correct! “${q.word}” — ${q.definition} (Cleared from Error Bank ✓)`
+        : `Correct! “${q.word}” — ${q.definition}`;
       fbText.className = "feedback-text is-correct";
     } else {
-      fbText.textContent = `Not quite — “${q.word}” means: ${q.definition} (Added to Needs Review ★)`;
+      fbText.textContent = `Not quite — “${q.word}” means: ${q.definition} (Saved to Error Bank ⚠️)`;
       fbText.className = "feedback-text is-wrong";
     }
 
@@ -463,10 +545,11 @@
 
     const missedEl = document.getElementById("summary-missed");
     const reviewMissedBtn = document.getElementById("summary-review-missed-btn");
+    const openErrorsBtn = document.getElementById("summary-open-errors-btn");
 
     if (state.quizMissed.length > 0) {
       missedEl.innerHTML = `
-        <h3>Words to review (${state.quizMissed.length}):</h3>
+        <h3>Saved to Error Bank (${state.quizMissed.length}):</h3>
         <ul>
           ${state.quizMissed
             .map((w) => `<li><strong>${escapeHtml(w.word)}</strong>: ${escapeHtml(w.definition)}</li>`)
@@ -479,6 +562,8 @@
       missedEl.classList.add("hidden");
       reviewMissedBtn.classList.add("hidden");
     }
+
+    openErrorsBtn.classList.toggle("hidden", getErrorBankEntries().length === 0);
   }
 
   // ==================== MATCH GAME ====================
@@ -603,7 +688,15 @@
         }, 350);
       }
     } else {
-      // Mismatch
+      // Mismatch — if one tile is a word and the other is a definition, log it in Error Bank
+      if (firstTile.type !== tile.type) {
+        const wordTile = firstTile.type === "word" ? firstTile : tile;
+        const defTile = firstTile.type === "def" ? firstTile : tile;
+        const otherWord = VOCAB_DATA.find((w) => w.id === defTile.id);
+        const note = otherWord ? `Confused with “${otherWord.word}” (Match)` : "Missed in Match Game";
+        recordError(wordTile.id, note);
+      }
+
       state.matchLocked = true;
       tileEls[firstIdx].classList.remove("selected");
       tileEls[firstIdx].classList.add("wrong-flash");
@@ -616,6 +709,76 @@
         state.matchLocked = false;
       }, 420);
     }
+  }
+
+  // ==================== ERROR BANK ====================
+  function renderErrorBank() {
+    const entries = getErrorBankEntries();
+    const emptyEl = document.getElementById("error-bank-empty");
+    const contentEl = document.getElementById("error-bank-content");
+
+    document.getElementById("eb-auto-clear").checked = state.autoClearErrors;
+
+    if (entries.length === 0) {
+      emptyEl.classList.remove("hidden");
+      contentEl.classList.add("hidden");
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    contentEl.classList.remove("hidden");
+
+    const totalMisses = entries.reduce((sum, item) => sum + item.entry.misses, 0);
+    document.getElementById("eb-stats-text").textContent =
+      `${entries.length} ${entries.length === 1 ? "word" : "words"} • ${totalMisses} total ${totalMisses === 1 ? "miss" : "misses"}`;
+
+    const matchBtn = document.getElementById("eb-match-btn");
+    matchBtn.disabled = entries.length < 2;
+    matchBtn.title = entries.length < 2 ? "Need at least 2 words in Error Bank to play Match" : "";
+
+    const listEl = document.getElementById("error-bank-list");
+    listEl.innerHTML = entries
+      .map(({ wordObj: w, entry }) => {
+        const isStarred = state.starred.has(w.id);
+        return `
+        <article class="word-row is-error" data-id="${w.id}">
+          <div class="word-row-header">
+            <div class="word-row-title">
+              <span class="badge">Ch. ${w.chapter} &bull; #${w.id}</span>
+              <h3>${escapeHtml(w.word)}</h3>
+              <span class="miss-badge">Missed ${entry.misses}&times;</span>
+            </div>
+            <div class="word-row-actions">
+              <button class="icon-btn eb-speak-btn" data-word="${escapeHtml(w.word)}" title="Pronounce" aria-label="Pronounce ${escapeHtml(w.word)}">🔊</button>
+              <button class="icon-btn star-btn eb-star-btn ${isStarred ? "starred" : ""}" data-id="${w.id}" title="Star for review" aria-label="Star ${escapeHtml(w.word)}">${isStarred ? "★" : "☆"}</button>
+              <button class="btn btn-sm btn-success eb-remove-btn" data-id="${w.id}" title="Remove from Error Bank">Got It ✓</button>
+            </div>
+          </div>
+          ${entry.lastWrongAnswer ? `<div class="error-note">Last mistake: ${escapeHtml(entry.lastWrongAnswer)}</div>` : ""}
+          <p class="word-row-def">${escapeHtml(w.definition)}</p>
+          ${w.sentence ? `<p class="word-row-quote">${highlightSentence(w.sentence, w.highlight)}</p>` : ""}
+        </article>
+      `;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".eb-speak-btn").forEach((btn) => {
+      btn.addEventListener("click", () => speakWord(btn.dataset.word));
+    });
+
+    listEl.querySelectorAll(".eb-star-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleStar(Number(btn.dataset.id));
+        renderErrorBank();
+      });
+    });
+
+    listEl.querySelectorAll(".eb-remove-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        removeError(Number(btn.dataset.id));
+        renderErrorBank();
+      });
+    });
   }
 
   // ==================== WORD LIST ====================
@@ -697,13 +860,15 @@
 
     // Reset progress
     document.getElementById("reset-progress-btn").addEventListener("click", () => {
-      if (!confirm("Reset all mastered words, stars, and best match time?")) return;
+      if (!confirm("Reset all mastered words, stars, Error Bank, and best match time?")) return;
       state.mastered.clear();
       state.starred.clear();
+      state.errorBank = {};
       state.bestMatchTime = null;
       saveProgress();
       renderProgress();
       renderChapterPills();
+      updateErrorBankBadge();
       refreshCurrentMode();
     });
 
@@ -808,6 +973,50 @@
       initQuiz(getFilteredWords(), [...state.quizMissed]);
     });
 
+    document.getElementById("summary-open-errors-btn").addEventListener("click", () => {
+      switchMode("errors");
+    });
+
+    // Error Bank events
+    document.getElementById("eb-start-quiz-btn").addEventListener("click", () => {
+      state.chapterFilter = "all";
+      renderChapterPills();
+      switchMode("quiz");
+    });
+
+    document.getElementById("eb-quiz-btn").addEventListener("click", () => {
+      state.chapterFilter = "errors";
+      renderChapterPills();
+      switchMode("quiz");
+    });
+
+    document.getElementById("eb-flashcards-btn").addEventListener("click", () => {
+      state.chapterFilter = "errors";
+      renderChapterPills();
+      switchMode("flashcards");
+    });
+
+    document.getElementById("eb-match-btn").addEventListener("click", () => {
+      if (getErrorBankEntries().length < 2) return;
+      state.chapterFilter = "errors";
+      renderChapterPills();
+      switchMode("match");
+    });
+
+    document.getElementById("eb-clear-btn").addEventListener("click", () => {
+      if (!confirm("Clear all words from the Error Bank?")) return;
+      state.errorBank = {};
+      saveProgress();
+      renderChapterPills();
+      updateErrorBankBadge();
+      renderErrorBank();
+    });
+
+    document.getElementById("eb-auto-clear").addEventListener("change", (e) => {
+      state.autoClearErrors = e.target.checked;
+      saveProgress();
+    });
+
     // Match events
     document.getElementById("match-new-btn").addEventListener("click", () => {
       initMatch(getFilteredWords());
@@ -867,5 +1076,6 @@
   bindEvents();
   renderProgress();
   renderChapterPills();
+  updateErrorBankBadge();
   refreshCurrentMode();
 })();
