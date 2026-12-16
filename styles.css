@@ -538,6 +538,15 @@ kbd {
   color: var(--text-muted);
 }
 
+.score-pill {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid #a7dfc0;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+}
+
 .streak-pill {
   background: #fff7ed;
   color: #c2410c;
@@ -554,6 +563,21 @@ kbd {
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: 1.5rem 1.75rem;
+}
+
+.quiz-progress-track {
+  height: 6px;
+  background: #ece8dc;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 1.1rem;
+}
+
+.quiz-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--navy-800), var(--gold-500));
+  border-radius: 999px;
+  transition: width 0.25s ease;
 }
 
 .quiz-prompt-meta {

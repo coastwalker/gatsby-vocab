@@ -18,6 +18,7 @@
 
     // Quiz state
     quizType: "word-to-def", // word-to-def | def-to-word | context
+    quizLength: "all", // "all" | "10" | "20"
     quizQuestions: [],
     quizIndex: 0,
     quizScore: 0,
@@ -309,7 +310,10 @@
     }
 
     const shuffled = shuffleArray(pool);
-    const count = Math.min(shuffled.length, 10);
+    const count =
+      customList || state.quizLength === "all"
+        ? shuffled.length
+        : Math.min(shuffled.length, Number(state.quizLength));
     state.quizQuestions = shuffled.slice(0, count);
     state.quizIndex = 0;
     state.quizScore = 0;
@@ -327,8 +331,11 @@
     state.quizAnswered = false;
 
     document.getElementById("quiz-progress").textContent = `Question ${state.quizIndex + 1} / ${state.quizQuestions.length}`;
+    document.getElementById("quiz-score").textContent = `✓ ${state.quizScore}`;
     document.getElementById("quiz-streak").textContent = `🔥 ${state.quizStreak}`;
     document.getElementById("quiz-badge").textContent = `Chapter ${q.chapter}`;
+    const pct = Math.round((state.quizIndex / state.quizQuestions.length) * 100);
+    document.getElementById("quiz-progress-fill").style.width = `${pct}%`;
 
     const promptEl = document.getElementById("quiz-prompt");
     const speakBtn = document.getElementById("quiz-speak-btn");
@@ -390,7 +397,10 @@
       renderChapterPills();
     }
 
+    document.getElementById("quiz-score").textContent = `✓ ${state.quizScore}`;
     document.getElementById("quiz-streak").textContent = `🔥 ${state.quizStreak}`;
+    const pct = Math.round(((state.quizIndex + 1) / state.quizQuestions.length) * 100);
+    document.getElementById("quiz-progress-fill").style.width = `${pct}%`;
 
     document.querySelectorAll(".quiz-option").forEach((btn) => {
       const id = Number(btn.dataset.id);
@@ -771,6 +781,11 @@
     // Quiz events
     document.getElementById("quiz-type-select").addEventListener("change", (e) => {
       state.quizType = e.target.value;
+      initQuiz(getFilteredWords());
+    });
+
+    document.getElementById("quiz-length-select").addEventListener("change", (e) => {
+      state.quizLength = e.target.value;
       initQuiz(getFilteredWords());
     });
 

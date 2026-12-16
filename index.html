@@ -135,15 +135,27 @@
               <option value="context">Fill in the Blank (Ch. 1–5 Quotes)</option>
             </select>
           </label>
+          <label class="select-label">
+            Questions:
+            <select id="quiz-length-select" class="select-input">
+              <option value="all" selected>All</option>
+              <option value="10">10</option>
+              <option value="20">20</option>
+            </select>
+          </label>
           <button class="btn btn-outline btn-sm" id="quiz-restart-btn">New Quiz</button>
         </div>
         <div class="quiz-stats">
-          <span id="quiz-progress">Question 1 / 10</span>
+          <span id="quiz-progress">Question 1 / 38</span>
+          <span class="score-pill" id="quiz-score">✓ 0</span>
           <span class="streak-pill" id="quiz-streak">🔥 0</span>
         </div>
       </div>
 
       <div class="quiz-card" id="quiz-card">
+        <div class="quiz-progress-track" aria-hidden="true">
+          <div class="quiz-progress-fill" id="quiz-progress-fill" style="width: 0%"></div>
+        </div>
         <div class="quiz-prompt-meta">
           <span class="badge" id="quiz-badge">Chapter 1</span>
           <button class="icon-btn hidden" id="quiz-speak-btn" title="Pronounce word" aria-label="Pronounce word">🔊</button>
