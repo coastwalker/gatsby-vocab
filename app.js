@@ -1,0 +1,856 @@
+(() => {
+  const STORAGE_KEY = "gatsby_vocab_progress_v1";
+
+  // State
+  const state = {
+    mode: "flashcards", // flashcards | quiz | match | list
+    chapterFilter: "all", // "all" | "review" | 1..9
+    mastered: new Set(),
+    starred: new Set(),
+    bestMatchTime: null,
+
+    // Flashcard state
+    fcDeck: [],
+    fcIndex: 0,
+    fcFlipped: false,
+    fcShuffled: false,
+    fcDirection: "word-to-def", // word-to-def | def-to-word
+
+    // Quiz state
+    quizType: "word-to-def", // word-to-def | def-to-word | context
+    quizQuestions: [],
+    quizIndex: 0,
+    quizScore: 0,
+    quizStreak: 0,
+    quizAnswered: false,
+    quizMissed: [],
+
+    // Match state
+    matchTiles: [],
+    matchSelected: null,
+    matchMatchedCount: 0,
+    matchTotalPairs: 0,
+    matchTimerId: null,
+    matchStartTime: null,
+    matchLocked: false,
+
+    // List state
+    listSearch: "",
+    listHideDefs: false
+  };
+
+  // Persistence
+  function loadProgress() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.mastered)) {
+        state.mastered = new Set(parsed.mastered);
+      }
+      if (Array.isArray(parsed.starred)) {
+        state.starred = new Set(parsed.starred);
+      }
+      if (typeof parsed.bestMatchTime === "number") {
+        state.bestMatchTime = parsed.bestMatchTime;
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function saveProgress() {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          mastered: Array.from(state.mastered),
+          starred: Array.from(state.starred),
+          bestMatchTime: state.bestMatchTime
+        })
+      );
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  // Helpers
+  function escapeHtml(str) {
+    return str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function highlightSentence(sentence, highlight) {
+    if (!sentence) return "";
+    const safe = escapeHtml(sentence);
+    if (!highlight) return safe;
+    const escapedHl = highlight.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`\\b(${escapedHl})\\b`, "gi");
+    return safe.replace(regex, '<mark class="vocab-hl">$1</mark>');
+  }
+
+  function blankSentence(sentence, highlight) {
+    if (!sentence || !highlight) return escapeHtml(sentence || "");
+    const safe = escapeHtml(sentence);
+    const escapedHl = highlight.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`\\b(${escapedHl})\\b`, "gi");
+    return safe.replace(regex, '<span class="blank-slot">________</span>');
+  }
+
+  function shuffleArray(arr) {
+    const copy = [...arr];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  }
+
+  function speakWord(word) {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(word);
+    utter.lang = "en-US";
+    utter.rate = 0.92;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function getFilteredWords() {
+    if (state.chapterFilter === "all") return [...VOCAB_DATA];
+    if (state.chapterFilter === "review") {
+      return VOCAB_DATA.filter((w) => state.starred.has(w.id));
+    }
+    const ch = Number(state.chapterFilter);
+    return VOCAB_DATA.filter((w) => w.chapter === ch);
+  }
+
+  // UI Updates: Progress & Chapter Pills
+  function renderProgress() {
+    const total = VOCAB_DATA.length;
+    const count = state.mastered.size;
+    const pct = Math.round((count / total) * 100);
+    document.getElementById("mastery-count").textContent = `${count} / ${total}`;
+    document.getElementById("mastery-fill").style.width = `${pct}%`;
+  }
+
+  function renderChapterPills() {
+    const container = document.getElementById("chapter-pills");
+    const chapters = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    const reviewCount = state.starred.size;
+
+    const pills = [
+      { key: "all", label: "All Chapters", count: VOCAB_DATA.length, cls: "" },
+      { key: "review", label: "★ Needs Review", count: reviewCount, cls: "review-pill" },
+      ...chapters.map((ch) => ({
+        key: String(ch),
+        label: `Ch. ${ch}`,
+        count: VOCAB_DATA.filter((w) => w.chapter === ch).length,
+        cls: ""
+      }))
+    ];
+
+    container.innerHTML = pills
+      .map(
+        (p) => `
+      <button class="chapter-pill ${p.cls} ${String(state.chapterFilter) === p.key ? "active" : ""}" data-filter="${p.key}">
+        ${p.label}<span class="pill-count">(${p.count})</span>
+      </button>
+    `
+      )
+      .join("");
+
+    container.querySelectorAll(".chapter-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.filter;
+        state.chapterFilter = key === "all" || key === "review" ? key : Number(key);
+        renderChapterPills();
+        refreshCurrentMode();
+      });
+    });
+  }
+
+  function toggleStar(id) {
+    if (state.starred.has(id)) {
+      state.starred.delete(id);
+    } else {
+      state.starred.add(id);
+    }
+    saveProgress();
+    renderChapterPills();
+  }
+
+  function setMastered(id, isMastered) {
+    if (isMastered) {
+      state.mastered.add(id);
+    } else {
+      state.mastered.delete(id);
+    }
+    saveProgress();
+    renderProgress();
+  }
+
+  // Mode Switching
+  function switchMode(mode) {
+    stopMatchTimer();
+    state.mode = mode;
+
+    document.querySelectorAll(".mode-tab").forEach((tab) => {
+      const active = tab.dataset.mode === mode;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+
+    refreshCurrentMode();
+  }
+
+  function refreshCurrentMode() {
+    stopMatchTimer();
+    const words = getFilteredWords();
+    const emptyState = document.getElementById("empty-state");
+
+    ["flashcards", "quiz", "match", "list"].forEach((m) => {
+      document.getElementById(`panel-${m}`).classList.add("hidden");
+    });
+
+    if (words.length === 0) {
+      emptyState.classList.remove("hidden");
+      return;
+    }
+
+    emptyState.classList.add("hidden");
+    document.getElementById(`panel-${state.mode}`).classList.remove("hidden");
+
+    if (state.mode === "flashcards") initFlashcards(words);
+    if (state.mode === "quiz") initQuiz(words);
+    if (state.mode === "match") initMatch(words);
+    if (state.mode === "list") renderWordList(words);
+  }
+
+  // ==================== FLASHCARDS ====================
+  function initFlashcards(words) {
+    state.fcDeck = state.fcShuffled ? shuffleArray(words) : [...words];
+    state.fcIndex = 0;
+    state.fcFlipped = false;
+    renderFlashcard();
+  }
+
+  function renderFlashcard() {
+    if (state.fcDeck.length === 0) return;
+    const item = state.fcDeck[state.fcIndex];
+    const cardEl = document.getElementById("flashcard");
+    cardEl.classList.toggle("flipped", state.fcFlipped);
+
+    document.getElementById("fc-counter").textContent = `${state.fcIndex + 1} / ${state.fcDeck.length}`;
+    const badgeText = `Chapter ${item.chapter} • #${item.id}`;
+    document.getElementById("fc-front-badge").textContent = badgeText;
+    document.getElementById("fc-back-badge").textContent = badgeText;
+
+    const frontText = document.getElementById("fc-front-text");
+    const backTitle = document.getElementById("fc-back-title");
+    const backDef = document.getElementById("fc-back-def");
+    const backQuote = document.getElementById("fc-back-quote");
+    const speakFront = document.getElementById("fc-speak-front");
+
+    if (state.fcDirection === "word-to-def") {
+      frontText.textContent = item.word;
+      frontText.classList.remove("is-def");
+      speakFront.classList.remove("hidden");
+      backTitle.textContent = item.word;
+      backDef.textContent = item.definition;
+    } else {
+      frontText.textContent = item.definition;
+      frontText.classList.add("is-def");
+      speakFront.classList.add("hidden");
+      backTitle.textContent = item.word;
+      backDef.textContent = item.definition;
+    }
+
+    if (item.sentence) {
+      backQuote.innerHTML = highlightSentence(item.sentence, item.highlight);
+      backQuote.classList.remove("hidden");
+    } else {
+      backQuote.classList.add("hidden");
+    }
+
+    const isStarred = state.starred.has(item.id);
+    [document.getElementById("fc-star-front"), document.getElementById("fc-star-back")].forEach((btn) => {
+      btn.textContent = isStarred ? "★" : "☆";
+      btn.classList.toggle("starred", isStarred);
+    });
+
+    const isMastered = state.mastered.has(item.id);
+    document.getElementById("fc-mastered-btn").classList.toggle("is-active", isMastered);
+    document.getElementById("fc-learning-btn").classList.toggle("is-active", !isMastered && isStarred);
+  }
+
+  function nextFlashcard() {
+    if (state.fcDeck.length === 0) return;
+    state.fcFlipped = false;
+    state.fcIndex = (state.fcIndex + 1) % state.fcDeck.length;
+    renderFlashcard();
+  }
+
+  function prevFlashcard() {
+    if (state.fcDeck.length === 0) return;
+    state.fcFlipped = false;
+    state.fcIndex = (state.fcIndex - 1 + state.fcDeck.length) % state.fcDeck.length;
+    renderFlashcard();
+  }
+
+  // ==================== QUIZ ====================
+  function initQuiz(words, customList = null) {
+    let pool = customList || words;
+    if (state.quizType === "context") {
+      const withQuotes = pool.filter((w) => Boolean(w.sentence && w.highlight));
+      pool = withQuotes.length > 0 ? withQuotes : VOCAB_DATA.filter((w) => Boolean(w.sentence && w.highlight));
+    }
+
+    const shuffled = shuffleArray(pool);
+    const count = Math.min(shuffled.length, 10);
+    state.quizQuestions = shuffled.slice(0, count);
+    state.quizIndex = 0;
+    state.quizScore = 0;
+    state.quizStreak = 0;
+    state.quizAnswered = false;
+    state.quizMissed = [];
+
+    document.getElementById("quiz-card").classList.remove("hidden");
+    document.getElementById("quiz-summary").classList.add("hidden");
+    renderQuizQuestion();
+  }
+
+  function renderQuizQuestion() {
+    const q = state.quizQuestions[state.quizIndex];
+    state.quizAnswered = false;
+
+    document.getElementById("quiz-progress").textContent = `Question ${state.quizIndex + 1} / ${state.quizQuestions.length}`;
+    document.getElementById("quiz-streak").textContent = `🔥 ${state.quizStreak}`;
+    document.getElementById("quiz-badge").textContent = `Chapter ${q.chapter}`;
+
+    const promptEl = document.getElementById("quiz-prompt");
+    const speakBtn = document.getElementById("quiz-speak-btn");
+
+    if (state.quizType === "word-to-def") {
+      promptEl.textContent = q.word;
+      promptEl.classList.remove("is-sentence");
+      speakBtn.classList.remove("hidden");
+    } else if (state.quizType === "def-to-word") {
+      promptEl.textContent = q.definition;
+      promptEl.classList.add("is-sentence");
+      speakBtn.classList.add("hidden");
+    } else {
+      promptEl.innerHTML = blankSentence(q.sentence, q.highlight);
+      promptEl.classList.add("is-sentence");
+      speakBtn.classList.add("hidden");
+    }
+
+    // Build 4 options (1 correct + 3 distractors from full VOCAB_DATA so small chapters still have 4 choices)
+    const distractors = shuffleArray(VOCAB_DATA.filter((w) => w.id !== q.id)).slice(0, 3);
+    const options = shuffleArray([q, ...distractors]);
+
+    const optionsEl = document.getElementById("quiz-options");
+    optionsEl.innerHTML = options
+      .map((opt, idx) => {
+        const label = state.quizType === "word-to-def" ? opt.definition : opt.word;
+        return `
+        <button class="quiz-option" data-id="${opt.id}" data-key="${idx + 1}">
+          <span class="option-key">${idx + 1}</span>
+          <span>${escapeHtml(label)}</span>
+        </button>
+      `;
+      })
+      .join("");
+
+    optionsEl.querySelectorAll(".quiz-option").forEach((btn) => {
+      btn.addEventListener("click", () => handleQuizAnswer(Number(btn.dataset.id)));
+    });
+
+    document.getElementById("quiz-feedback").classList.add("hidden");
+  }
+
+  function handleQuizAnswer(selectedId) {
+    if (state.quizAnswered) return;
+    state.quizAnswered = true;
+
+    const q = state.quizQuestions[state.quizIndex];
+    const isCorrect = selectedId === q.id;
+
+    if (isCorrect) {
+      state.quizScore += 1;
+      state.quizStreak += 1;
+    } else {
+      state.quizStreak = 0;
+      state.quizMissed.push(q);
+      // Auto-star missed words so they appear in Needs Review
+      state.starred.add(q.id);
+      saveProgress();
+      renderChapterPills();
+    }
+
+    document.getElementById("quiz-streak").textContent = `🔥 ${state.quizStreak}`;
+
+    document.querySelectorAll(".quiz-option").forEach((btn) => {
+      const id = Number(btn.dataset.id);
+      btn.disabled = true;
+      if (id === q.id) btn.classList.add("correct");
+      else if (id === selectedId) btn.classList.add("wrong");
+    });
+
+    const fb = document.getElementById("quiz-feedback");
+    const fbText = document.getElementById("quiz-feedback-text");
+    const fbQuote = document.getElementById("quiz-feedback-quote");
+
+    if (isCorrect) {
+      fbText.textContent = `Correct! “${q.word}” — ${q.definition}`;
+      fbText.className = "feedback-text is-correct";
+    } else {
+      fbText.textContent = `Not quite — “${q.word}” means: ${q.definition} (Added to Needs Review ★)`;
+      fbText.className = "feedback-text is-wrong";
+    }
+
+    if (q.sentence) {
+      fbQuote.innerHTML = highlightSentence(q.sentence, q.highlight);
+      fbQuote.classList.remove("hidden");
+    } else {
+      fbQuote.classList.add("hidden");
+    }
+
+    const nextBtn = document.getElementById("quiz-next-btn");
+    nextBtn.textContent =
+      state.quizIndex === state.quizQuestions.length - 1 ? "See Results →" : "Next Question →";
+
+    fb.classList.remove("hidden");
+  }
+
+  function nextQuizQuestion() {
+    if (state.quizIndex < state.quizQuestions.length - 1) {
+      state.quizIndex += 1;
+      renderQuizQuestion();
+    } else {
+      showQuizSummary();
+    }
+  }
+
+  function showQuizSummary() {
+    document.getElementById("quiz-card").classList.add("hidden");
+    const summaryEl = document.getElementById("quiz-summary");
+    summaryEl.classList.remove("hidden");
+
+    const total = state.quizQuestions.length;
+    const pct = Math.round((state.quizScore / total) * 100);
+    document.getElementById("summary-score").textContent = `${state.quizScore} / ${total}`;
+
+    let headline = "Keep practicing!";
+    if (pct === 100) headline = "Perfect score! Old sport!";
+    else if (pct >= 80) headline = "Great job!";
+    else if (pct >= 60) headline = "Good progress!";
+
+    document.getElementById("summary-headline").textContent = headline;
+    document.getElementById("summary-subtext").textContent = `You scored ${pct}% on this round.`;
+
+    const missedEl = document.getElementById("summary-missed");
+    const reviewMissedBtn = document.getElementById("summary-review-missed-btn");
+
+    if (state.quizMissed.length > 0) {
+      missedEl.innerHTML = `
+        <h3>Words to review (${state.quizMissed.length}):</h3>
+        <ul>
+          ${state.quizMissed
+            .map((w) => `<li><strong>${escapeHtml(w.word)}</strong>: ${escapeHtml(w.definition)}</li>`)
+            .join("")}
+        </ul>
+      `;
+      missedEl.classList.remove("hidden");
+      reviewMissedBtn.classList.remove("hidden");
+    } else {
+      missedEl.classList.add("hidden");
+      reviewMissedBtn.classList.add("hidden");
+    }
+  }
+
+  // ==================== MATCH GAME ====================
+  function stopMatchTimer() {
+    if (state.matchTimerId) {
+      clearInterval(state.matchTimerId);
+      state.matchTimerId = null;
+    }
+  }
+
+  function initMatch(words) {
+    stopMatchTimer();
+    const pairCount = Math.min(6, words.length);
+    const chosen = shuffleArray(words).slice(0, pairCount);
+
+    state.matchTotalPairs = pairCount;
+    state.matchMatchedCount = 0;
+    state.matchSelected = null;
+    state.matchLocked = false;
+    state.matchStartTime = null;
+
+    const tiles = [];
+    chosen.forEach((w) => {
+      tiles.push({ key: `w-${w.id}`, id: w.id, type: "word", text: w.word, matched: false });
+      tiles.push({ key: `d-${w.id}`, id: w.id, type: "def", text: w.definition, matched: false });
+    });
+    state.matchTiles = shuffleArray(tiles);
+
+    document.getElementById("match-win").classList.add("hidden");
+    document.getElementById("match-grid").classList.remove("hidden");
+    document.getElementById("match-timer").textContent = "⏱️ 0.0s";
+    document.getElementById("match-pairs").textContent = `0 / ${pairCount} matched`;
+    updateBestTimeDisplay();
+    renderMatchGrid();
+  }
+
+  function updateBestTimeDisplay() {
+    const el = document.getElementById("match-best");
+    if (state.bestMatchTime !== null) {
+      el.textContent = `Best: ${state.bestMatchTime.toFixed(1)}s`;
+    } else {
+      el.textContent = "";
+    }
+  }
+
+  function renderMatchGrid() {
+    const grid = document.getElementById("match-grid");
+    grid.innerHTML = state.matchTiles
+      .map(
+        (t, idx) => `
+      <button class="match-tile ${t.type === "word" ? "is-word" : ""} ${t.matched ? "matched" : ""}" data-idx="${idx}" ${t.matched ? "disabled" : ""}>
+        ${escapeHtml(t.text)}
+      </button>
+    `
+      )
+      .join("");
+
+    grid.querySelectorAll(".match-tile").forEach((btn) => {
+      btn.addEventListener("click", () => handleMatchClick(Number(btn.dataset.idx)));
+    });
+  }
+
+  function handleMatchClick(idx) {
+    if (state.matchLocked) return;
+    const tile = state.matchTiles[idx];
+    if (tile.matched) return;
+
+    if (!state.matchStartTime) {
+      state.matchStartTime = performance.now();
+      state.matchTimerId = setInterval(() => {
+        const elapsed = (performance.now() - state.matchStartTime) / 1000;
+        document.getElementById("match-timer").textContent = `⏱️ ${elapsed.toFixed(1)}s`;
+      }, 100);
+    }
+
+    const tileEls = document.querySelectorAll(".match-tile");
+
+    if (state.matchSelected === null) {
+      state.matchSelected = idx;
+      tileEls[idx].classList.add("selected");
+      return;
+    }
+
+    if (state.matchSelected === idx) {
+      tileEls[idx].classList.remove("selected");
+      state.matchSelected = null;
+      return;
+    }
+
+    const firstIdx = state.matchSelected;
+    const firstTile = state.matchTiles[firstIdx];
+
+    if (firstTile.id === tile.id && firstTile.type !== tile.type) {
+      // Match!
+      firstTile.matched = true;
+      tile.matched = true;
+      tileEls[firstIdx].classList.remove("selected");
+      tileEls[firstIdx].classList.add("matched");
+      tileEls[firstIdx].disabled = true;
+      tileEls[idx].classList.add("matched");
+      tileEls[idx].disabled = true;
+
+      state.matchSelected = null;
+      state.matchMatchedCount += 1;
+      document.getElementById("match-pairs").textContent = `${state.matchMatchedCount} / ${state.matchTotalPairs} matched`;
+
+      if (state.matchMatchedCount === state.matchTotalPairs) {
+        stopMatchTimer();
+        const elapsed = (performance.now() - state.matchStartTime) / 1000;
+        document.getElementById("match-timer").textContent = `⏱️ ${elapsed.toFixed(1)}s`;
+
+        if (state.matchTotalPairs === 6 && (state.bestMatchTime === null || elapsed < state.bestMatchTime)) {
+          state.bestMatchTime = elapsed;
+          saveProgress();
+          updateBestTimeDisplay();
+        }
+
+        document.getElementById("match-win-text").textContent = `You matched all ${state.matchTotalPairs} pairs in ${elapsed.toFixed(1)} seconds!`;
+        setTimeout(() => {
+          document.getElementById("match-grid").classList.add("hidden");
+          document.getElementById("match-win").classList.remove("hidden");
+        }, 350);
+      }
+    } else {
+      // Mismatch
+      state.matchLocked = true;
+      tileEls[firstIdx].classList.remove("selected");
+      tileEls[firstIdx].classList.add("wrong-flash");
+      tileEls[idx].classList.add("wrong-flash");
+      state.matchSelected = null;
+
+      setTimeout(() => {
+        tileEls[firstIdx].classList.remove("wrong-flash");
+        tileEls[idx].classList.remove("wrong-flash");
+        state.matchLocked = false;
+      }, 420);
+    }
+  }
+
+  // ==================== WORD LIST ====================
+  function renderWordList(words) {
+    const query = state.listSearch.trim().toLowerCase();
+    const filtered = words.filter((w) => {
+      if (!query) return true;
+      return (
+        w.word.toLowerCase().includes(query) ||
+        w.definition.toLowerCase().includes(query) ||
+        (w.sentence && w.sentence.toLowerCase().includes(query))
+      );
+    });
+
+    const listEl = document.getElementById("word-list");
+    listEl.classList.toggle("hide-defs", state.listHideDefs);
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<p style="text-align:center;color:var(--text-muted);padding:2rem;">No matching words found.</p>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((w) => {
+        const isMastered = state.mastered.has(w.id);
+        const isStarred = state.starred.has(w.id);
+        return `
+        <article class="word-row ${isMastered ? "is-mastered" : ""}" data-id="${w.id}">
+          <div class="word-row-header">
+            <div class="word-row-title">
+              <span class="badge">Ch. ${w.chapter} &bull; #${w.id}</span>
+              <h3>${escapeHtml(w.word)}</h3>
+            </div>
+            <div class="word-row-actions">
+              <button class="icon-btn list-speak-btn" data-word="${escapeHtml(w.word)}" title="Pronounce" aria-label="Pronounce ${escapeHtml(w.word)}">🔊</button>
+              <button class="icon-btn star-btn list-star-btn ${isStarred ? "starred" : ""}" data-id="${w.id}" title="Star for review" aria-label="Star ${escapeHtml(w.word)}">${isStarred ? "★" : "☆"}</button>
+              <button class="btn btn-sm ${isMastered ? "btn-success is-active" : "btn-outline"} list-master-btn" data-id="${w.id}">${isMastered ? "Mastered ✓" : "Mark Mastered"}</button>
+            </div>
+          </div>
+          <p class="word-row-def" title="${state.listHideDefs ? "Click to peek" : ""}">${escapeHtml(w.definition)}</p>
+          ${w.sentence ? `<p class="word-row-quote">${highlightSentence(w.sentence, w.highlight)}</p>` : ""}
+        </article>
+      `;
+      })
+      .join("");
+
+    listEl.querySelectorAll(".list-speak-btn").forEach((btn) => {
+      btn.addEventListener("click", () => speakWord(btn.dataset.word));
+    });
+
+    listEl.querySelectorAll(".list-star-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleStar(Number(btn.dataset.id));
+        renderWordList(getFilteredWords());
+      });
+    });
+
+    listEl.querySelectorAll(".list-master-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = Number(btn.dataset.id);
+        setMastered(id, !state.mastered.has(id));
+        renderWordList(getFilteredWords());
+      });
+    });
+
+    listEl.querySelectorAll(".word-row-def").forEach((p) => {
+      p.addEventListener("click", () => {
+        if (state.listHideDefs) p.classList.toggle("revealed");
+      });
+    });
+  }
+
+  // ==================== EVENT LISTENERS ====================
+  function bindEvents() {
+    // Mode tabs
+    document.querySelectorAll(".mode-tab").forEach((tab) => {
+      tab.addEventListener("click", () => switchMode(tab.dataset.mode));
+    });
+
+    // Reset progress
+    document.getElementById("reset-progress-btn").addEventListener("click", () => {
+      if (!confirm("Reset all mastered words, stars, and best match time?")) return;
+      state.mastered.clear();
+      state.starred.clear();
+      state.bestMatchTime = null;
+      saveProgress();
+      renderProgress();
+      renderChapterPills();
+      refreshCurrentMode();
+    });
+
+    // Empty state reset
+    document.getElementById("empty-reset-btn").addEventListener("click", () => {
+      state.chapterFilter = "all";
+      renderChapterPills();
+      refreshCurrentMode();
+    });
+
+    // Flashcard interactions
+    const cardEl = document.getElementById("flashcard");
+    cardEl.addEventListener("click", (e) => {
+      if (e.target.closest("button")) return;
+      state.fcFlipped = !state.fcFlipped;
+      cardEl.classList.toggle("flipped", state.fcFlipped);
+    });
+
+    document.getElementById("fc-prev-btn").addEventListener("click", prevFlashcard);
+    document.getElementById("fc-next-btn").addEventListener("click", nextFlashcard);
+
+    document.getElementById("fc-direction-btn").addEventListener("click", (e) => {
+      state.fcDirection = state.fcDirection === "word-to-def" ? "def-to-word" : "word-to-def";
+      e.target.textContent =
+        state.fcDirection === "word-to-def" ? "Word → Definition" : "Definition → Word";
+      state.fcFlipped = false;
+      renderFlashcard();
+    });
+
+    document.getElementById("fc-shuffle-btn").addEventListener("click", (e) => {
+      state.fcShuffled = !state.fcShuffled;
+      e.target.classList.toggle("active-toggle", state.fcShuffled);
+      e.target.textContent = state.fcShuffled ? "Shuffled 🔀" : "Shuffle";
+      initFlashcards(getFilteredWords());
+    });
+
+    ["fc-speak-front", "fc-speak-back"].forEach((id) => {
+      document.getElementById(id).addEventListener("click", (e) => {
+        e.stopPropagation();
+        const item = state.fcDeck[state.fcIndex];
+        if (item) speakWord(item.word);
+      });
+    });
+
+    ["fc-star-front", "fc-star-back"].forEach((id) => {
+      document.getElementById(id).addEventListener("click", (e) => {
+        e.stopPropagation();
+        const item = state.fcDeck[state.fcIndex];
+        if (!item) return;
+        toggleStar(item.id);
+        renderFlashcard();
+      });
+    });
+
+    document.getElementById("fc-mastered-btn").addEventListener("click", () => {
+      const item = state.fcDeck[state.fcIndex];
+      if (!item) return;
+      setMastered(item.id, true);
+      state.starred.delete(item.id);
+      saveProgress();
+      renderChapterPills();
+      nextFlashcard();
+    });
+
+    document.getElementById("fc-learning-btn").addEventListener("click", () => {
+      const item = state.fcDeck[state.fcIndex];
+      if (!item) return;
+      setMastered(item.id, false);
+      state.starred.add(item.id);
+      saveProgress();
+      renderChapterPills();
+      nextFlashcard();
+    });
+
+    // Quiz events
+    document.getElementById("quiz-type-select").addEventListener("change", (e) => {
+      state.quizType = e.target.value;
+      initQuiz(getFilteredWords());
+    });
+
+    document.getElementById("quiz-restart-btn").addEventListener("click", () => {
+      initQuiz(getFilteredWords());
+    });
+
+    document.getElementById("quiz-speak-btn").addEventListener("click", () => {
+      const q = state.quizQuestions[state.quizIndex];
+      if (q) speakWord(q.word);
+    });
+
+    document.getElementById("quiz-next-btn").addEventListener("click", nextQuizQuestion);
+
+    document.getElementById("summary-retry-btn").addEventListener("click", () => {
+      initQuiz(getFilteredWords());
+    });
+
+    document.getElementById("summary-review-missed-btn").addEventListener("click", () => {
+      initQuiz(getFilteredWords(), [...state.quizMissed]);
+    });
+
+    // Match events
+    document.getElementById("match-new-btn").addEventListener("click", () => {
+      initMatch(getFilteredWords());
+    });
+    document.getElementById("match-play-again-btn").addEventListener("click", () => {
+      initMatch(getFilteredWords());
+    });
+
+    // Word List events
+    document.getElementById("list-search").addEventListener("input", (e) => {
+      state.listSearch = e.target.value;
+      renderWordList(getFilteredWords());
+    });
+
+    document.getElementById("list-hide-defs").addEventListener("change", (e) => {
+      state.listHideDefs = e.target.checked;
+      renderWordList(getFilteredWords());
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") {
+        return;
+      }
+
+      if (state.mode === "flashcards" && state.fcDeck.length > 0) {
+        if (e.code === "Space") {
+          e.preventDefault();
+          state.fcFlipped = !state.fcFlipped;
+          cardEl.classList.toggle("flipped", state.fcFlipped);
+        } else if (e.key === "ArrowRight") {
+          nextFlashcard();
+        } else if (e.key === "ArrowLeft") {
+          prevFlashcard();
+        } else if (e.key.toLowerCase() === "m") {
+          document.getElementById("fc-mastered-btn").click();
+        } else if (e.key.toLowerCase() === "s") {
+          const item = state.fcDeck[state.fcIndex];
+          if (item) {
+            toggleStar(item.id);
+            renderFlashcard();
+          }
+        }
+      } else if (state.mode === "quiz") {
+        if (!state.quizAnswered && ["1", "2", "3", "4"].includes(e.key)) {
+          const btn = document.querySelector(`.quiz-option[data-key="${e.key}"]`);
+          if (btn) btn.click();
+        } else if (state.quizAnswered && e.key === "Enter") {
+          nextQuizQuestion();
+        }
+      }
+    });
+  }
+
+  // Init
+  loadProgress();
+  bindEvents();
+  renderProgress();
+  renderChapterPills();
+  refreshCurrentMode();
+})();
